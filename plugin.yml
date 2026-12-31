@@ -1,0 +1,13 @@
+name: CWM
+version: '1.0'
+main: pl.major.cwm.CWM
+api-version: '1.21.11'
+commands:
+  cwm:
+    description: Menu customowych broni
+    permission: customs_weapong_major
+    permission-message: Nie masz uprawnien.
+permissions:
+  customs_weapong_major:
+    description: Dostep do /cwm
+    default: op
