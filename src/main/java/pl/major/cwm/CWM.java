@@ -19,7 +19,10 @@ import org.bukkit.inventory.*;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.util.Transformation;
 import org.bukkit.util.Vector;
+import org.joml.Quaternionf;
+import org.joml.Vector3f;
 
 public class CWM extends JavaPlugin implements Listener {
     private static final String PERM = "customs_weapong_major";
@@ -46,6 +49,7 @@ public class CWM extends JavaPlugin implements Listener {
     @Override
     public void onDisable() {
         for (Player p : getServer().getOnlinePlayers()) stopFlying(p);
+        for (BlockDisplay d : effects) d.remove();
     }
 
     private static Component text(String s, NamedTextColor color) {
@@ -118,7 +122,7 @@ public class CWM extends JavaPlugin implements Listener {
         if (!(e.getHitEntity() instanceof LivingEntity target)) return;
         // tick pozniej, zeby najpierw weszly obrazenia od trojzeba
         getServer().getScheduler().runTaskLater(this,
-                () -> target.getWorld().strikeLightning(target.getLocation()), 1L);
+                () -> { target.getWorld().strikeLightning(target.getLocation()); whirl(target.getLocation()); }, 1L);
     }
 
     // ===== NOWE BRONIE =====
@@ -176,63 +180,136 @@ public class CWM extends JavaPlugin implements Listener {
         if (w.equals("flamberg") && right && ready(p, w, 8)) fireRing(p);
     }
 
+    // ===== EFEKTY 3D Z BLOKOW =====
+    private final Set<BlockDisplay> effects = new HashSet<>();
+
+    private BlockDisplay cube(Location at, Material m, float sx, float sy, float sz) {
+        BlockDisplay d = at.getWorld().spawn(at, BlockDisplay.class, b -> {
+            b.setBlock(m.createBlockData());
+            b.setPersistent(false);
+            b.setTeleportDuration(2);
+            b.setBrightness(new Display.Brightness(15, 15));
+            b.setTransformation(new Transformation(new Vector3f(-sx / 2, -sy / 2, -sz / 2),
+                    new Quaternionf(), new Vector3f(sx, sy, sz), new Quaternionf()));
+        });
+        effects.add(d);
+        return d;
+    }
+
+    private void remove(List<BlockDisplay> list) {
+        for (BlockDisplay d : list) { d.remove(); effects.remove(d); }
+    }
+
+    private static Location flat(Location l) { l.setYaw(0); l.setPitch(0); return l; }
+
+    // Lej: 14 pierscieni, im wyzej tym szerszy i szybciej uciekaja odlamki
     private void tornado(Player p) {
-        Location c = p.getLocation();
-        Vector step = c.getDirection().setY(0);
-        if (step.lengthSquared() < 0.01) step = new Vector(0, 0, 1);
-        final Vector move = step.normalize().multiply(0.3);
-        c.add(move.clone().multiply(8));
+        Location c = flat(p.getLocation());
+        Vector dir = p.getLocation().getDirection().setY(0);
+        if (dir.lengthSquared() < 0.01) dir = new Vector(0, 0, 1);
+        final Vector move = dir.normalize().multiply(0.28);
+        c.add(move.clone().multiply(10));
+        Material[] mats = {Material.WHITE_STAINED_GLASS, Material.WHITE_WOOL, Material.LIGHT_GRAY_STAINED_GLASS};
+        List<BlockDisplay> parts = new ArrayList<>();
+        for (int i = 0; i < 140; i++) {
+            float size = 0.15f + (i / 10) * 0.035f;
+            parts.add(cube(c, mats[i % 3], size * 2.4f, size * 0.7f, size));
+        }
         new BukkitRunnable() {
             int t = 0;
             public void run() {
-                if (t++ >= 80) { cancel(); return; }
+                if (t++ >= 100) { remove(parts); cancel(); return; }
                 c.add(move);
-                for (double y = 0; y < 6; y += 0.25) {
-                    double r = 0.4 + y * 0.4;
-                    for (int arm = 0; arm < 3; arm++) {
-                        double a = t * 0.5 + y * 1.6 + arm * Math.PI * 2 / 3;
-                        Location l = c.clone().add(Math.cos(a) * r, y, Math.sin(a) * r);
-                        c.getWorld().spawnParticle(Particle.CLOUD, l, 1, 0, 0, 0, 0);
-                        if (arm == 0) c.getWorld().spawnParticle(Particle.END_ROD, l, 1, 0, 0, 0, 0.01);
-                    }
+                double grow = Math.min(1, Math.min(t / 15.0, (100 - t) / 15.0));
+                for (int i = 0; i < parts.size(); i++) {
+                    int ring = i / 10;
+                    double y = ring * 0.45 + Math.sin(t * 0.3 + i) * 0.15;
+                    double r = (0.35 + Math.pow(ring / 13.0, 1.6) * 2.8) * grow;
+                    double a = t * (0.65 - ring * 0.025) + (i % 10) * Math.PI / 5 + ring * 0.7;
+                    double wobble = Math.sin(t * 0.15 + ring * 0.5) * ring * 0.06;
+                    Location l = c.clone().add(Math.cos(a) * r + wobble, y, Math.sin(a) * r);
+                    l.setYaw((float) Math.toDegrees(a) + 90);
+                    parts.get(i).teleport(l);
                 }
-                if (t % 10 == 0) {
-                    hurtAround(p, c, 3, 3, 0.9, 0);
-                    c.getWorld().playSound(c, Sound.ENTITY_BREEZE_SHOOT, 1f, 0.6f);
+                c.getWorld().spawnParticle(Particle.CLOUD, c, 8, 1.2, 0.1, 1.2, 0.08);
+                if (t % 8 == 0) {
+                    hurtAround(p, c.clone().add(0, 1, 0), 3.5, 3, 1.0, 0);
+                    c.getWorld().playSound(c, Sound.ENTITY_BREEZE_IDLE_AIR, 1.5f, 0.5f);
                 }
             }
         }.runTaskTimer(this, 0L, 1L);
     }
 
+    // Doskok: za graczem zostaja skosne ostrza z fioletowego szkla
     private void dash(Player p) {
         p.setVelocity(p.getLocation().getDirection().multiply(1.8).setY(0.25));
         p.getWorld().playSound(p.getLocation(), Sound.ENTITY_PLAYER_ATTACK_SWEEP, 1f, 0.6f);
-        Particle.DustOptions dust = new Particle.DustOptions(Color.PURPLE, 1.8f);
         noFall.put(p.getUniqueId(), System.currentTimeMillis() + 4000);
+        List<BlockDisplay> trail = new ArrayList<>();
         new BukkitRunnable() {
             int t = 0;
             public void run() {
-                if (t++ >= 10 || !p.isOnline()) { cancel(); return; }
+                if (t++ >= 20 || !p.isOnline()) { remove(trail); cancel(); return; }
+                if (t > 10) return;
                 Location l = p.getLocation().add(0, 1, 0);
-                p.getWorld().spawnParticle(Particle.DUST, l, 25, 0.5, 0.5, 0.5, 0, dust);
+                float yaw = l.getYaw();
+                Vector side = new Vector(Math.cos(Math.toRadians(yaw)), 0, Math.sin(Math.toRadians(yaw)));
+                for (int k = -3; k <= 3; k++) {
+                    Location q = flat(l.clone().add(side.clone().multiply(k * 0.35)).add(0, k * 0.22 * (t % 2 == 0 ? 1 : -1), 0));
+                    q.setYaw(yaw);
+                    float s = 0.3f - Math.abs(k) * 0.06f;
+                    trail.add(cube(q, k == 0 ? Material.PINK_STAINED_GLASS : Material.PURPLE_STAINED_GLASS, s, s, s * 2));
+                }
                 p.getWorld().spawnParticle(Particle.SWEEP_ATTACK, l, 1);
                 hurtAround(p, l, 1.8, 6, 0, 0);
             }
         }.runTaskTimer(this, 0L, 1L);
     }
 
+    // Ognisty krag: slupy magmy wyrastaja falami z ziemi i opadaja
     private void fireRing(Player p) {
-        Location c = p.getLocation();
+        Location c = flat(p.getLocation());
         c.getWorld().playSound(c, Sound.ITEM_FIRECHARGE_USE, 1.5f, 0.6f);
+        List<BlockDisplay> pillars = new ArrayList<>();
         new BukkitRunnable() {
-            double r = 1;
+            int t = 0;
             public void run() {
-                if (r > 6) { cancel(); hurtAround(p, c, 6, 7, 0.5, 80); return; }
-                for (int i = 0; i < 48; i++) {
-                    double a = Math.PI * 2 * i / 48;
-                    c.getWorld().spawnParticle(Particle.FLAME, c.clone().add(Math.cos(a) * r, 0.2, Math.sin(a) * r), 3, 0.05, 0.2, 0.05, 0.01);
+                if (t >= 30) { remove(pillars); cancel(); return; }
+                if (t < 12 && t % 2 == 0) {
+                    double r = 1.2 + t * 0.4;
+                    int n = 8 + t;
+                    for (int i = 0; i < n; i++) {
+                        double a = Math.PI * 2 * i / n;
+                        Location l = c.clone().add(Math.cos(a) * r, 0.5, Math.sin(a) * r);
+                        l.setYaw((float) Math.toDegrees(a));
+                        pillars.add(cube(l, i % 2 == 0 ? Material.MAGMA_BLOCK : Material.SHROOMLIGHT, 0.35f, 1.0f + (i % 3) * 0.35f, 0.35f));
+                        c.getWorld().spawnParticle(Particle.FLAME, l, 8, 0.15, 0.6, 0.15, 0.03);
+                    }
+                    hurtAround(p, c, r, 2, 0.5, 80);
                 }
-                r += 0.5;
+                if (t > 16) for (BlockDisplay d : pillars) d.teleport(d.getLocation().subtract(0, 0.12, 0));
+                t++;
+            }
+        }.runTaskTimer(this, 0L, 1L);
+    }
+
+    // Wodny wir po trafieniu trojzebem
+    private void whirl(Location at) {
+        Location c = flat(at.clone());
+        List<BlockDisplay> parts = new ArrayList<>();
+        for (int i = 0; i < 48; i++) parts.add(cube(c, i % 3 == 0 ? Material.LIGHT_BLUE_STAINED_GLASS : Material.BLUE_STAINED_GLASS, 0.5f, 0.2f, 0.25f));
+        new BukkitRunnable() {
+            int t = 0;
+            public void run() {
+                if (t++ >= 30) { remove(parts); cancel(); return; }
+                for (int i = 0; i < parts.size(); i++) {
+                    double a = t * 0.5 + i * 0.55;
+                    double r = 1.6 - (i % 12) * 0.08;
+                    Location l = c.clone().add(Math.cos(a) * r, (i % 24) * 0.12 + t * 0.03, Math.sin(a) * r);
+                    l.setYaw((float) Math.toDegrees(a) + 90);
+                    parts.get(i).teleport(l);
+                }
+                c.getWorld().spawnParticle(Particle.SPLASH, c, 30, 1, 1, 1, 0.1);
             }
         }.runTaskTimer(this, 0L, 1L);
     }
